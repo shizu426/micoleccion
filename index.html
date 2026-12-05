@@ -1149,7 +1149,7 @@
     </div>
     <div class="form-group">
       <label>🔗 Link donde lo estás leyendo (opcional)</label>
-      <input type="text" id="inputLink" placeholder="Ej: https://manhuaus.com/manga/...">
+      <input type="text" id="inputLink" oninput="alLinkCambia()" placeholder="Ej: https://manhuaus.com/manga/...">
     </div>
     <div class="form-group">
       <label>📝 Notas (opcional)</label>
@@ -1317,6 +1317,7 @@
     <h2>⚙️ Configuración</h2>
     <button class="biblioteca-settings-logout" onclick="logout()" style="display:none;">🚪 Cerrar sesión</button>
     <button id="btnAdminSettings" onclick="openAdmin()" style="display:none;width:100%;margin:0 0 10px;padding:10px;background:rgba(233,69,96,0.12);border:1px solid rgba(233,69,96,0.4);color:#e94560;border-radius:10px;font-weight:600;font-size:0.85rem;cursor:pointer;font-family:Inter,sans-serif;">🔐 Panel Admin</button>
+    <button onclick="abrirCorregirTipos()" style="width:100%;margin:0 0 10px;padding:10px;background:rgba(124,58,237,0.12);border:1px solid rgba(124,58,237,0.4);color:#a78bfa;border-radius:10px;cursor:pointer;font-family:Inter,sans-serif;font-weight:600;font-size:0.85rem;">🔧 Pasar Manhwa/Manhua que están en Manga</button>
     <div class="settings-tabs">
       <button class="settings-tab active" id="stab-orden" onclick="switchSettingsTab('orden')">📑 Orden</button>
       <button class="settings-tab" id="stab-compartir" onclick="switchSettingsTab('compartir')">🔗 Compartir</button>
@@ -3506,6 +3507,10 @@
     if (isSaving) return;
     const nombre = document.getElementById('inputNombre').value.trim();
     if (!nombre) { alert('Poné el nombre del manga'); return; }
+    if (document.getElementById('inputTipo').value === 'Manga' && linkEsDeWebSinManga(document.getElementById('inputLink').value)) {
+      alert('Ese link es de una web que solo publica Manhwa y Manhua, no Manga.\nElegí Manhwa o Manhua en "Tipo" antes de guardar.');
+      return;
+    }
     isSaving = true;
     const btn = document.querySelector('.btn-save');
     if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
@@ -3739,6 +3744,11 @@
     const grupo = sel.closest('.form-group');
     if (grupo && grupo.style.display === 'none') {
       console.log('[TipoObra] Ignorado (tipo bloqueado en este modal):', tipo);
+      return;
+    }
+    // Si el link es de una web que no publica Manga (MangaCrab, MHS, Olympus), nunca aceptar "Manga"
+    if (tipo === 'Manga' && linkEsDeWebSinManga(document.getElementById('inputLink')?.value)) {
+      console.log('[TipoObra] Ignorado "Manga": el link es de una web que solo publica Manhwa/Manhua');
       return;
     }
     const rangoNuevo = RANGO_CONFIANZA[confianza] || 0;
@@ -4655,6 +4665,164 @@
     img.style.display = 'none';
     const ph = img.nextElementSibling;
     if (ph && ph.classList.contains('card-img-placeholder')) ph.style.display = '';
+  }
+
+  // ============================================================
+  // WEBS QUE NO PUBLICAN MANGA (solo Manhwa y Manhua)
+  // Para sumar otra web, agregá su dominio a esta lista.
+  // ============================================================
+  const WEBS_SIN_MANGA = ['mangacrab.org', 'mhscans.com', 'olympusxyz.com'];
+  function linkEsDeWebSinManga(url) {
+    if (!url) return false;
+    try {
+      let u = String(url).trim();
+      if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+      const host = new URL(u).hostname.toLowerCase();
+      return WEBS_SIN_MANGA.some(d => host === d || host.endsWith('.' + d));
+    } catch(e) { return false; }
+  }
+
+  // Al pegar el link: si es de una de esas webs y el tipo está en Manga, pasarlo a Manhwa
+  function alLinkCambia() {
+    const sel = document.getElementById('inputTipo');
+    if (!sel) return;
+    const grupo = sel.closest('.form-group');
+    if (grupo && grupo.style.display === 'none') return;
+    if (sel.value === 'Manga' && linkEsDeWebSinManga(document.getElementById('inputLink').value)) {
+      sel.value = 'Manhwa';
+      const ind = document.getElementById('tipoAutoIndicador');
+      if (ind) {
+        ind.textContent = '🔀 Esa web no publica Manga: puse Manhwa. Cambialo a Manhua si corresponde.';
+        ind.style.display = 'block';
+        ind.style.color = 'var(--accent2)';
+        ind.style.fontSize = '0.78rem';
+        ind.style.marginBottom = '4px';
+      }
+    }
+  }
+
+  // Herramienta: revisa TODAS las obras guardadas como "Manga", detecta su tipo real
+  // (Manhwa o Manhua) con la base de datos y las pasa a la categoría correcta.
+  async function abrirCorregirTipos() {
+    const mangas = items.filter(i => i.tipo === 'Manga');
+    if (!mangas.length) { alert('No tenés obras en Manga.'); return; }
+    const viejo = document.getElementById('corregirTiposOverlay');
+    if (viejo) viejo.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'corregirTiposOverlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--card);border:1px solid var(--border);border-radius:16px;padding:18px;width:100%;max-width:520px;max-height:88vh;display:flex;flex-direction:column;color:var(--text);font-family:Inter,sans-serif;';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+
+    let cancelado = false;
+    const cerrar = () => { cancelado = true; overlay.remove(); };
+    overlay.addEventListener('click', e => { if (e.target === overlay) cerrar(); });
+
+    const mk = (txt, css) => { const d = document.createElement('div'); d.textContent = txt; d.style.cssText = css; return d; };
+
+    // Pantalla 1: analizando
+    box.appendChild(mk('🔧 Analizando tu Manga…', 'font-weight:700;font-size:1.05rem;margin-bottom:8px;'));
+    const progreso = mk('0 de ' + mangas.length, 'font-size:0.85rem;color:var(--muted);margin-bottom:14px;');
+    box.appendChild(progreso);
+    const btnCancelar = document.createElement('button');
+    btnCancelar.textContent = 'Cancelar';
+    btnCancelar.style.cssText = 'padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px;color:var(--muted);cursor:pointer;font-family:Inter,sans-serif;';
+    btnCancelar.onclick = cerrar;
+    box.appendChild(btnCancelar);
+
+    const propuestas = [];
+    const cola = mangas.slice();
+    let hechos = 0;
+    async function trabajador() {
+      while (cola.length && !cancelado) {
+        const item = cola.shift();
+        let res = null;
+        try { res = await detectarTipoPorNombre(item.nombre); } catch(e) {}
+        const deWebSinManga = linkEsDeWebSinManga(item.link);
+        let tipo = null, origen = '';
+        if (res && (res.tipo === 'Manhwa' || res.tipo === 'Manhua')) {
+          tipo = res.tipo;
+          origen = res.confianza === 'alta' ? '🟢 detectado' : '🟡 detectado, revisar';
+        } else if (deWebSinManga) {
+          tipo = 'Manhwa';
+          origen = '🔸 por su web, revisar';
+        }
+        if (tipo) propuestas.push({ item, tipo, origen });
+        hechos++;
+        progreso.textContent = hechos + ' de ' + mangas.length;
+      }
+    }
+    await Promise.all([trabajador(), trabajador(), trabajador(), trabajador()]);
+    if (cancelado) return;
+
+    if (!propuestas.length) {
+      overlay.remove();
+      alert('No encontré obras en Manga que sean Manhwa o Manhua. Todo en orden ✅');
+      return;
+    }
+
+    // Pantalla 2: resultados para confirmar
+    box.innerHTML = '';
+    box.appendChild(mk('🔧 Pasar a su categoría correcta', 'font-weight:700;font-size:1.05rem;margin-bottom:6px;'));
+    box.appendChild(mk('Encontré ' + propuestas.length + ' obras que están en Manga pero son Manhwa o Manhua. Revisá cada una (podés cambiar el tipo) y tocá Aplicar.', 'font-size:0.8rem;color:var(--muted);line-height:1.5;margin-bottom:12px;'));
+
+    const lista = document.createElement('div');
+    lista.style.cssText = 'overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:8px;margin-bottom:14px;';
+    const selects = [];
+    propuestas.sort((a, b) => a.item.nombre.localeCompare(b.item.nombre)).forEach(({ item, tipo, origen }) => {
+      const fila = document.createElement('div');
+      fila.style.cssText = 'display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:8px 10px;';
+      const textos = document.createElement('div');
+      textos.style.cssText = 'flex:1;min-width:0;';
+      textos.appendChild(mk(item.nombre, 'font-size:0.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'));
+      textos.appendChild(mk(origen, 'font-size:0.68rem;color:var(--muted);margin-top:2px;'));
+      const sel = document.createElement('select');
+      sel.style.cssText = 'padding:6px 8px;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:Inter,sans-serif;font-size:0.8rem;';
+      ['Manhwa', 'Manhua', 'Manga'].forEach(t => {
+        const o = document.createElement('option');
+        o.value = t; o.textContent = t;
+        if (t === tipo) o.selected = true;
+        sel.appendChild(o);
+      });
+      selects.push({ id: item.id, sel });
+      fila.appendChild(textos);
+      fila.appendChild(sel);
+      lista.appendChild(fila);
+    });
+    box.appendChild(lista);
+
+    const botones = document.createElement('div');
+    botones.style.cssText = 'display:flex;gap:10px;';
+    const cancelar2 = document.createElement('button');
+    cancelar2.textContent = 'Cancelar';
+    cancelar2.style.cssText = 'padding:12px 18px;background:var(--surface);border:1px solid var(--border);border-radius:10px;color:var(--muted);cursor:pointer;font-family:Inter,sans-serif;';
+    cancelar2.onclick = () => overlay.remove();
+    const aplicar = document.createElement('button');
+    aplicar.textContent = 'Aplicar cambios';
+    aplicar.style.cssText = 'flex:1;padding:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;border-radius:10px;color:#fff;font-weight:600;cursor:pointer;font-family:Inter,sans-serif;';
+    aplicar.onclick = async () => {
+      const cambios = {};
+      selects.forEach(({ id, sel }) => { if (sel.value !== 'Manga') cambios[id + '/tipo'] = sel.value; });
+      if (!Object.keys(cambios).length) { overlay.remove(); return; }
+      aplicar.disabled = true;
+      aplicar.textContent = 'Guardando...';
+      try {
+        await db.ref('users/' + currentUser.uid + '/mangas').update(cambios);
+        await loadItems();
+        overlay.remove();
+        alert('Listo ✅ Se pasaron ' + Object.keys(cambios).length + ' obras a su categoría correcta.');
+      } catch(e) {
+        aplicar.disabled = false;
+        aplicar.textContent = 'Aplicar cambios';
+        alert('No se pudo guardar: ' + e.message);
+      }
+    };
+    botones.appendChild(cancelar2);
+    botones.appendChild(aplicar);
+    box.appendChild(botones);
   }
 
   // PWA - Service Worker registration
