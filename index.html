@@ -3270,7 +3270,7 @@
           ondragend="onDragEnd(event)">
           <span class="card-type" style="background:${tipoColores[item.tipo] || 'rgba(0,0,0,0.75)'};">${item.tipo}</span>
           <div class="drag-handle" style="cursor:grab;">⠿</div>
-          ${item.img ? `<img class="card-img" src="${item.img}" onerror="this.style.display='none'" alt="${item.nombre}">` : ''}
+          ${item.img ? `<img class="card-img" src="${item.img}" referrerpolicy="no-referrer" onerror="portadaFallo(this)" alt="${item.nombre}">` : ''}
           <div class="card-img-placeholder" ${item.img ? 'style="display:none"' : ''}>📖</div>
           <div class="card-body">
             <div class="card-title">${item.nombre}</div>
@@ -3320,7 +3320,7 @@
         <div class="card" data-id="${item.id}" data-tipo="${item.tipo}" onclick="openEdit('${item.id}')">
           <span class="card-type" style="background:${tipoColores.Anime || 'rgba(0,0,0,0.75)'};">ANIME</span>
           <div class="card-drag-handle" title="Arrastrar para reordenar">⠿</div>
-          ${item.img ? `<img class="card-img" src="${item.img}" onerror="this.style.display='none'" alt="${item.nombre}">` : ''}
+          ${item.img ? `<img class="card-img" src="${item.img}" referrerpolicy="no-referrer" onerror="portadaFallo(this)" alt="${item.nombre}">` : ''}
           <div class="card-img-placeholder" ${item.img ? 'style="display:none"' : ''}>🎌</div>
           <div class="card-body">
             <div class="card-title">${item.nombre}</div>
@@ -4641,6 +4641,20 @@
     document.getElementById('imgPreview').src = '';
     document.getElementById('imgPreviewBox').style.display = 'none';
     document.getElementById('imgLabel').textContent = 'Tocá para agregar portada desde tu galería';
+  }
+
+  // Si una portada falla: 1) reintenta una vez por un proxy de imágenes (evita bloqueos de hotlink),
+  // 2) si vuelve a fallar, muestra el ícono de reemplazo en lugar de dejar la tarjeta vacía.
+  function portadaFallo(img) {
+    const orig = img.getAttribute('src') || '';
+    if (!img.dataset.reintento && orig && !orig.startsWith('data:')) {
+      img.dataset.reintento = '1';
+      img.src = 'https://wsrv.nl/?url=' + encodeURIComponent(orig);
+      return;
+    }
+    img.style.display = 'none';
+    const ph = img.nextElementSibling;
+    if (ph && ph.classList.contains('card-img-placeholder')) ph.style.display = '';
   }
 
   // PWA - Service Worker registration
