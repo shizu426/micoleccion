@@ -3293,7 +3293,7 @@
             </div>
             
             <div class="card-linkrow">
-              ${item.link ? `<a href="${item.link}" target="_blank" onclick="event.stopPropagation()" class="card-leerlink">🔗 Leer aquí</a>` : ''}
+              ${item.link ? `<a href="${linkLeer(item)}" target="_blank" onclick="event.stopPropagation()" class="card-leerlink">🔗 Leer aquí</a>` : ''}
               <button type="button" onclick="event.stopPropagation(); mostrarNotas('${item.id}')" class="card-notasbtn">📝 Notas</button>
             </div>
           </div>
@@ -3343,7 +3343,7 @@
             </div>
             
             <div class="card-linkrow">
-              ${item.link ? `<a href="${item.link}" target="_blank" onclick="event.stopPropagation()" class="card-leerlink">🔗 Ver aquí</a>` : ''}
+              ${item.link ? `<a href="${linkLeer(item)}" target="_blank" onclick="event.stopPropagation()" class="card-leerlink">🔗 Ver aquí</a>` : ''}
               <button type="button" onclick="event.stopPropagation(); mostrarNotas('${item.id}')" class="card-notasbtn">📝 Notas</button>
             </div>
           </div>
@@ -4743,6 +4743,24 @@
   // Para sumar otra web, agregá su dominio a esta lista.
   // ============================================================
   const WEBS_SIN_MANGA = ['mangacrab.org', 'mhscans.com', 'olympusxyz.com', 'zonaolympus.gettocaboca.com'];
+  // MangaCrab y MHS ya no abren bien la página de la serie (/series/<nombre>/), pero los capítulos
+  // (/series/<nombre>/capitulo-N/) sí. Si el link guardado es el de la serie, "Leer aquí" abre
+  // directo el capítulo en el que vas (el número que tienes en "Cap.").
+  function linkLeer(item) {
+    const link = item.link || '';
+    try {
+      const u = new URL(link);
+      const h = u.hostname.toLowerCase();
+      if (/(^|\.)(mangacrab\.org|mhscans\.com)$/.test(h)) {
+        const m = u.pathname.match(/^\/series\/([^/]+)\/?$/);
+        const cap = String(item.cap == null ? '' : item.cap).trim();
+        if (m && /^\d+$/.test(cap) && Number(cap) > 0) {
+          return u.origin + '/series/' + m[1] + '/capitulo-' + cap + '/';
+        }
+      }
+    } catch(e) {}
+    return link;
+  }
   function linkEsDeWebSinManga(url) {
     if (!url) return false;
     try {
