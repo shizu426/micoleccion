@@ -3885,7 +3885,7 @@
     finally { clearTimeout(t); }
   }
   async function extraerPortadaDeLink(link) {
-    const q = '?url=' + encodeURIComponent(link);
+    const q = '?url=' + encodeURIComponent(normalizarLink(link));
     const fuentes = [PORTADA_WORKER_FN + q, PORTADA_URL_FN + q];
     for (const f of fuentes) {
       try {
@@ -4743,24 +4743,27 @@
   // Para sumar otra web, agregá su dominio a esta lista.
   // ============================================================
   const WEBS_SIN_MANGA = ['mangacrab.org', 'mhscans.com', 'olympusxyz.com', 'zonaolympus.gettocaboca.com'];
-  // MangaCrab y MHS ya no abren bien la página de la serie (/series/<nombre>/), pero los capítulos
-  // (/series/<nombre>/capitulo-N/) sí. Si el link guardado es el de la serie, "Leer aquí" abre
-  // directo el capítulo en el que vas (el número que tienes en "Cap.").
-  function linkLeer(item) {
-    const link = item.link || '';
+  // Los links viejos guardados se convierten solos a la dirección actual del sitio al abrirlos
+  // (no hace falta editarlos uno por uno):
+  //   mangacrab.org/...        →  es.mangacrab.org/...
+  //   olympusxyz.com/series/<nombre>-<fecha>-<número>  →  zonaolympus.gettocaboca.com/series/<nombre>
+  function normalizarLink(link) {
+    if (!link) return link;
     try {
-      const u = new URL(link);
+      const u = new URL(String(link).trim());
       const h = u.hostname.toLowerCase();
-      if (/(^|\.)(mangacrab\.org|mhscans\.com)$/.test(h)) {
-        const m = u.pathname.match(/^\/series\/([^/]+)\/?$/);
-        const cap = String(item.cap == null ? '' : item.cap).trim();
-        if (m && /^\d+$/.test(cap) && Number(cap) > 0) {
-          return u.origin + '/series/' + m[1] + '/capitulo-' + cap + '/';
-        }
+      if (h === 'mangacrab.org' || h === 'www.mangacrab.org') {
+        u.hostname = 'es.mangacrab.org';
+        return u.href;
+      }
+      if (h === 'olympusxyz.com' || h === 'www.olympusxyz.com') {
+        const m = u.pathname.match(/^\/series\/([^/]+?)(?:-\d{8}-\d+)?\/?$/);
+        if (m) return 'https://zonaolympus.gettocaboca.com/series/' + m[1];
       }
     } catch(e) {}
     return link;
   }
+  function linkLeer(item) { return normalizarLink(item.link || ''); }
   function linkEsDeWebSinManga(url) {
     if (!url) return false;
     try {
