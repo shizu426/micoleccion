@@ -3743,6 +3743,7 @@
 
   const PORTADA_URL_FN = 'https://majestic-gingersnap-f640c5.netlify.app/.netlify/functions/portada-desde-url';
   const PORTADA_WORKER_FN = 'https://micoleccion.lucas-sasp-13.workers.dev/portada-desde-url';
+  const PORTADA_NOMBRE_WORKER_FN = 'https://micoleccion.lucas-sasp-13.workers.dev/buscar-portada';
 
   // Auto-detectar tipo y setear el select — pero SOLO con detecciones basadas en identificar la obra real
   // (nunca por "de qué scan/web salió la portada"). confianza: 'alta' o 'media'. Una detección de menor
@@ -4022,6 +4023,23 @@
       console.log(`%c[Portada] Fuente: ${fuente} (${Date.now()-t0}ms)`, 'color:#22c55e;font-weight:bold');
     }
 
+    // 1b. Worker de Cloudflare — busca por nombre en Olympus (zonaolympus.gettocaboca.com)
+    if (!opciones.length && !esAnime) {
+      msg.style.color = '#7a7a99';
+      msg.textContent = '🔍 Buscando en Olympus...';
+      try {
+        const res = await fetchConTimeout(PORTADA_NOMBRE_WORKER_FN + '?nombre=' + encodeURIComponent(nombre), 20000);
+        if (res.ok) {
+          const data = await res.json();
+          if (data.opciones?.length) {
+            opciones = data.opciones;
+            fuente = data.fuente || 'Olympus';
+            console.log(`%c[Portada] Fuente: ${fuente} — ${opciones.length} opciones (${Date.now()-t0}ms)`, 'color:#a855f7;font-weight:bold');
+          }
+        } else { console.warn('[Portada] Worker buscar-portada respondió ' + res.status); }
+      } catch(e) { console.warn('[Portada] Worker buscar-portada no disponible:', e.message); }
+    }
+
     // 2. Backend Netlify — scraping de MangaCrab, MHS
     if (!opciones.length) {
       try {
@@ -4053,6 +4071,28 @@
     }
     // El tipo ya se está resolviendo en paralelo con AniList, identificando la obra real — sin importar
     // de qué fuente salió la portada (Olympus, MHS, MangaCrab, etc. pueden tener obras de cualquier tipo).
+
+    // 3b. Si sigue sin haber portadas, probar AniList / Jikan (manga, manhwa, manhua)
+    if (!opciones.length && !esAnime) {
+      try {
+        const variantesM = generarVariantes(nombre);
+        const promesasM = variantesM.flatMap(v => [
+          buscarAniListMultiple(v, 'MANGA').catch(() => []),
+          buscarJikanMultiple(v, 'manga').catch(() => []),
+        ]);
+        const resultadosM = await Promise.all(promesasM);
+        const setM = new Set();
+        for (const imgs of resultadosM) {
+          for (const img of imgs) {
+            if (!setM.has(img) && opciones.length < 5) { setM.add(img); opciones.push(img); }
+          }
+        }
+        if (opciones.length) {
+          fuente = 'AniList / MyAnimeList';
+          console.log(`%c[Portada] Fuente: ${fuente} — ${opciones.length} opciones (${Date.now()-t0}ms)`, 'color:#f59e0b;font-weight:bold');
+        }
+      } catch(e) { console.warn('[Portada] Error en AniList/Jikan:', e.message); }
+    }
 
     // 4. APIs directas — SOLO para anime
     if (!opciones.length && esAnime) {
@@ -4702,7 +4742,7 @@
   // WEBS QUE NO PUBLICAN MANGA (solo Manhwa y Manhua)
   // Para sumar otra web, agregá su dominio a esta lista.
   // ============================================================
-  const WEBS_SIN_MANGA = ['mangacrab.org', 'mhscans.com', 'olympusxyz.com'];
+  const WEBS_SIN_MANGA = ['mangacrab.org', 'mhscans.com', 'olympusxyz.com', 'zonaolympus.gettocaboca.com'];
   function linkEsDeWebSinManga(url) {
     if (!url) return false;
     try {

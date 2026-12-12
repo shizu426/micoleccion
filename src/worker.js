@@ -8,6 +8,7 @@
 //   GET /lens-detect?imageUrl=<url-encodeada>   →  identifica la obra en la imagen via SerpApi/Google Lens
 //   GET /tipo-detect?nombre=<nombre-encodeado>  →  identifica Manga/Manhwa/Manhua probando varias bases de datos
 //   GET /portada-desde-url?url=<url-encodeada>  →  saca la portada (og:image, etc.) de la página de una obra
+//   GET /buscar-portada?nombre=<nombre-encodeado> →  busca la portada por nombre en Olympus (zonaolympus.gettocaboca.com)
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -240,6 +241,13 @@ async function handleLensDetect(request, env) {
   }
 }
 
+
+// --- Olympus (espejos) ---
+const OLYMPUS_HOSTS = ['olympusxyz.com', 'zonaolympus.gettocaboca.com'];
+function esOlympus(h) {
+  return OLYMPUS_HOSTS.some(d => h === d || h.endsWith('.' + d));
+}
+
 // --- Portada desde el link de una página (capítulo o serie) ---
 function urlDeSerie(url) {
   try {
@@ -253,6 +261,11 @@ function urlDeSerie(url) {
       const m = url.match(/\/capitulo\/\d+\/([^/]+)/);
       if (m) return 'https://olympusxyz.com/series/' + m[1];
     }
+    if (esOlympus(h)) {
+      // Si pegaron un capítulo, volvemos a la página de la serie: /series/<slug>
+      const m = url.match(/^(https?:\/\/[^/]+\/series\/[^/?#]+)/);
+      if (m) return m[1];
+    }
     return url;
   } catch (e) { return url; }
 }
@@ -264,9 +277,10 @@ function absolutizar(u, base) {
 
 function extraerPortada(html, baseUrl) {
   const host = new URL(baseUrl).hostname;
-  if (host.includes('olympusxyz.com')) {
-    const img = html.match(/["'](https:\/\/media\.imagesolymp\.xyz\/comics\/covers\/[^"'\s]+\.(?:webp|jpg|jpeg|png))/);
-    if (img && img[1]) return img[1];
+  if (esOlympus(host)) {
+    // Las portadas de Olympus viven en un CDN con la ruta /comics/covers/ (el dominio del CDN cambia entre espejos)
+    const img = html.match(/["'](https?:\/\/[^"'\s]+\/comics\/covers\/[^"'\s]+\.(?:webp|jpg|jpeg|png))/i);
+    if (img && img[1]) return img[1].replace(/\\\//g, '/');
   }
   const meta = (attr, name) =>
     html.match(new RegExp('<meta[^>]+' + attr + '=["\']' + name + '["\'][^>]+content=["\']([^"\']+)["\']', 'i')) ||
@@ -314,6 +328,108 @@ async function handlePortadaDesdeUrl(request) {
   }
 }
 
+// --- Buscar portada por NOMBRE en Olympus ---
+function slugificar(s) {
+  return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+async function traerTexto(url, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms || 7000);
+  try {
+    const r = await fetch(url, {
+      redirect: 'follow',
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml,*/*;q=0.8',
+        'Accept-Language': 'es-AR,es;q=0.9,en;q=0.8',
+      },
+    });
+    if (!r.ok) return null;
+    return { texto: (await r.text()).slice(0, 600000), url: r.url || url };
+  } catch (e) { return null; }
+  finally { clearTimeout(t); }
+}
+
+// Palabras "importantes" de un texto (sin tildes, sin palabras de relleno)
+function palabrasClave(txt) {
+  const relleno = new Set(['de', 'la', 'el', 'los', 'las', 'en', 'un', 'una', 'y', 'a', 'del', 'con', 'por', 'para', 'que', 'se', 'su', 'mi', 'comic', 'manhwa', 'manga', 'manhua']);
+  return slugificar(txt).split('-').filter(w => w.length > 1 && !relleno.has(w));
+}
+function similitud(a, b) {
+  const A = new Set(palabrasClave(a)), B = new Set(palabrasClave(b));
+  if (!A.size || !B.size) return 0;
+  let comunes = 0;
+  A.forEach(w => { if (B.has(w)) comunes++; });
+  return comunes / Math.max(A.size, B.size);
+}
+
+// Confirma que la página realmente es la de la obra buscada (evita imágenes genéricas de páginas 404 que devuelven 200)
+function paginaEsDeLaObra(html, nombre) {
+  const t = (html.match(/<title[^>]*>([^<]*)/i) || [])[1] || '';
+  const og = (html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) || [])[1] || '';
+  return Math.max(similitud(nombre, t), similitud(nombre, og)) >= 0.6;
+}
+
+async function portadaDePagina(url, nombre, exigirTitulo) {
+  const pag = await traerTexto(url, 7000);
+  if (!pag) return null;
+  if (exigirTitulo && !paginaEsDeLaObra(pag.texto, nombre)) return null;
+  const img = extraerPortada(pag.texto, pag.url);
+  return img ? { img, pagina: pag.url } : null;
+}
+
+async function buscarEnSitemap(host, nombre) {
+  const raiz = await traerTexto('https://' + host + '/sitemap.xml', 7000);
+  if (!raiz) return [];
+  let urls = [];
+  const locs = t => [...t.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map(m => m[1]);
+  if (/<sitemapindex/i.test(raiz.texto)) {
+    const hijos = locs(raiz.texto).slice(0, 5);
+    const partes = await Promise.all(hijos.map(h => traerTexto(h, 7000)));
+    partes.forEach(p => { if (p) urls.push(...locs(p.texto)); });
+  } else {
+    urls = locs(raiz.texto);
+  }
+  return urls
+    .filter(u => /\/series\/[^/]+\/?$/.test(u))
+    .map(u => ({ u, score: similitud(nombre, decodeURIComponent(u.split('/').filter(Boolean).pop()).replace(/-/g, ' ')) }))
+    .filter(x => x.score >= 0.5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
+    .map(x => x.u);
+}
+
+async function handleBuscarPortada(request) {
+  const nombre = (new URL(request.url).searchParams.get('nombre') || '').trim();
+  if (!nombre) return json({ error: 'Falta el parámetro nombre' }, 400);
+  const slug = slugificar(nombre);
+  if (!slug) return json({ opciones: [] });
+
+  const host = OLYMPUS_HOSTS[1];
+  const prefijos = ['comic-', 'manhwa-', 'manga-', 'novela-', ''];
+
+  // 1) Probar la dirección exacta: /series/comic-<nombre-en-slug>
+  const directos = await Promise.all(
+    prefijos.map(p => portadaDePagina('https://' + host + '/series/' + p + slug, nombre, true))
+  );
+  let hallados = directos.filter(Boolean);
+
+  // 2) Si no, buscar en el sitemap del sitio por parecido de nombre
+  if (!hallados.length) {
+    try {
+      const paginas = await buscarEnSitemap(host, nombre);
+      const extra = await Promise.all(paginas.map(u => portadaDePagina(u, nombre, false)));
+      hallados = extra.filter(Boolean);
+    } catch (e) { /* seguimos sin resultados */ }
+  }
+
+  const opciones = [...new Set(hallados.map(h => h.img))].slice(0, 5);
+  return json({ opciones, fuente: 'Olympus (por nombre)', paginas: hallados.map(h => h.pagina) });
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -324,6 +440,9 @@ export default {
 
     if (url.pathname === '/lens-detect') {
       return handleLensDetect(request, env);
+    }
+    if (url.pathname === '/buscar-portada') {
+      return handleBuscarPortada(request);
     }
     if (url.pathname === '/portada-desde-url') {
       return handlePortadaDesdeUrl(request);
