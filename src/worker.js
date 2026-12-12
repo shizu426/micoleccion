@@ -7,6 +7,7 @@
 // Rutas disponibles:
 //   GET /lens-detect?imageUrl=<url-encodeada>   →  identifica la obra en la imagen via SerpApi/Google Lens
 //   GET /tipo-detect?nombre=<nombre-encodeado>  →  identifica Manga/Manhwa/Manhua probando varias bases de datos
+//   GET /portada-desde-url?url=<url-encodeada>  →  saca la portada (og:image, etc.) de la página de una obra
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -239,6 +240,80 @@ async function handleLensDetect(request, env) {
   }
 }
 
+// --- Portada desde el link de una página (capítulo o serie) ---
+function urlDeSerie(url) {
+  try {
+    const u = new URL(url);
+    const h = u.hostname;
+    if (h.includes('mangacrab.org') || h.includes('mhscans.com')) {
+      const m = url.match(/(https:\/\/[^/]+\/series\/[^/]+)\//);
+      return m ? m[1] + '/' : url;
+    }
+    if (h.includes('olympusxyz.com')) {
+      const m = url.match(/\/capitulo\/\d+\/([^/]+)/);
+      if (m) return 'https://olympusxyz.com/series/' + m[1];
+    }
+    return url;
+  } catch (e) { return url; }
+}
+
+function absolutizar(u, base) {
+  if (!u) return null;
+  try { return new URL(u.replace(/&amp;/g, '&'), base).href; } catch (e) { return null; }
+}
+
+function extraerPortada(html, baseUrl) {
+  const host = new URL(baseUrl).hostname;
+  if (host.includes('olympusxyz.com')) {
+    const img = html.match(/["'](https:\/\/media\.imagesolymp\.xyz\/comics\/covers\/[^"'\s]+\.(?:webp|jpg|jpeg|png))/);
+    if (img && img[1]) return img[1];
+  }
+  const meta = (attr, name) =>
+    html.match(new RegExp('<meta[^>]+' + attr + '=["\']' + name + '["\'][^>]+content=["\']([^"\']+)["\']', 'i')) ||
+    html.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+' + attr + '=["\']' + name + '["\']', 'i'));
+  const malo = /logo|icon|cropped|banner|favicon|avatar/i;
+  for (const [a, n] of [['property', 'og:image'], ['property', 'og:image:url'], ['name', 'twitter:image'], ['property', 'twitter:image']]) {
+    const m = meta(a, n);
+    const u = m && absolutizar(m[1], baseUrl);
+    if (u && !malo.test(u)) return u;
+  }
+  const ld = html.match(/"image"\s*:\s*"([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+  if (ld) { const u = absolutizar(ld[1].replace(/\\\//g, '/'), baseUrl); if (u && !malo.test(u)) return u; }
+  const pats = [
+    /<img[^>]+class=["'][^"']*(?:wp-post-image|cover|portada|thumb|poster)[^"']*["'][^>]*(?:data-src|data-lazy-src|src)=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)/i,
+    /<img[^>]+(?:data-src|data-lazy-src|src)=["']([^"']+\/(?:cover|thumb|covers|thumbs|uploads)[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)/i,
+  ];
+  for (const p of pats) {
+    const m = html.match(p);
+    const u = m && absolutizar(m[1], baseUrl);
+    if (u && !malo.test(u)) return u;
+  }
+  return null;
+}
+
+async function handlePortadaDesdeUrl(request) {
+  const pageUrl = new URL(request.url).searchParams.get('url');
+  if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) return json({ error: 'URL inválida' }, 400);
+  const destino = urlDeSerie(pageUrl);
+  try {
+    const r = await fetch(destino, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+        'Accept-Language': 'es-AR,es;q=0.9,en;q=0.8',
+      },
+    });
+    if (!r.ok) return json({ error: 'La página devolvió ' + r.status }, 502);
+    const html = (await r.text()).slice(0, 600000);
+    const imagen = extraerPortada(html, r.url || destino);
+    if (!imagen) return json({ error: 'No se encontró portada en la página' }, 404);
+    return json({ imagen, url: destino });
+  } catch (e) {
+    return json({ error: e.message }, 500);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
@@ -249,6 +324,9 @@ export default {
 
     if (url.pathname === '/lens-detect') {
       return handleLensDetect(request, env);
+    }
+    if (url.pathname === '/portada-desde-url') {
+      return handlePortadaDesdeUrl(request);
     }
     if (url.pathname === '/tipo-detect') {
       return handleTipoDetect(request);

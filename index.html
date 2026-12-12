@@ -1447,13 +1447,17 @@
   // Persistencia LOCAL: la sesión sobrevive cierres del navegador
   auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(e => console.warn('Persistence error:', e));
 
-  // Mostrar pantalla de carga mientras Firebase detecta sesión existente
+  // Si ya hay una sesión guardada en este navegador, mostramos la app al instante
+  // (Firebase la confirma en segundo plano). Solo mostramos "Cargando sesión..." si es la primera vez.
+  const _tieneSesionGuardada = !!localStorage.getItem('mc_uid') && !new URLSearchParams(location.search).get('ver');
   document.getElementById('authScreen').style.display = 'none';
-  document.getElementById('appScreen').style.display = 'none';
-  const loadingDiv = document.createElement('div');
-  loadingDiv.id = 'sessionLoading';
-  loadingDiv.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:16px;"><div style="font-size:2.5rem;">📚</div><div style="color:#e94560;font-family:Bebas Neue,sans-serif;font-size:1.4rem;letter-spacing:2px;">Cargando sesión...</div></div>';
-  document.body.insertBefore(loadingDiv, document.body.firstChild);
+  document.getElementById('appScreen').style.display = _tieneSesionGuardada ? 'block' : 'none';
+  if (!_tieneSesionGuardada) {
+    const loadingDiv = document.createElement('div');
+    loadingDiv.id = 'sessionLoading';
+    loadingDiv.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;gap:16px;"><div style="font-size:2.5rem;">📚</div><div style="color:#e94560;font-family:Bebas Neue,sans-serif;font-size:1.4rem;letter-spacing:2px;">Cargando sesión...</div></div>';
+    document.body.insertBefore(loadingDiv, document.body.firstChild);
+  }
 
   let items = [];
   let currentFilter = 'todos';
@@ -1783,7 +1787,14 @@
   // FIRESTORE
   async function loadItems() {
     const grid = document.getElementById('grid');
-    grid.innerHTML = '<div class="loading"><div class="spinner"></div>Cargando tu lista...</div>';
+    const cacheKey = 'mc_items_' + currentUser.uid;
+    // Mostrar al instante lo último que se guardó en este dispositivo (si existe)
+    let huboCache = false;
+    try {
+      const cache = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+      if (Array.isArray(cache) && cache.length) { items = cache; huboCache = true; renderList(); }
+    } catch(e) {}
+    if (!huboCache) grid.innerHTML = '<div class="loading"><div class="spinner"></div>Cargando tu lista...</div>';
     try {
       const snap = await db.ref('users/' + currentUser.uid + '/mangas').once('value');
       const data = snap.val() || {};
@@ -1795,9 +1806,10 @@
         if (b.position !== undefined) return 1;
         return (b.createdAt || 0) - (a.createdAt || 0);
       });
+      try { localStorage.setItem(cacheKey, JSON.stringify(items)); } catch(e) {}
       renderList();
     } catch(e) {
-      items = [];
+      if (!huboCache) items = [];
       renderList();
     }
   }
@@ -3730,6 +3742,7 @@
   }
 
   const PORTADA_URL_FN = 'https://majestic-gingersnap-f640c5.netlify.app/.netlify/functions/portada-desde-url';
+  const PORTADA_WORKER_FN = 'https://micoleccion.lucas-sasp-13.workers.dev/portada-desde-url';
 
   // Auto-detectar tipo y setear el select — pero SOLO con detecciones basadas en identificar la obra real
   // (nunca por "de qué scan/web salió la portada"). confianza: 'alta' o 'media'. Una detección de menor
@@ -3837,8 +3850,8 @@
     if (btn) btn.textContent = '⏳ Buscando portada...';
     const status = document.getElementById('manualUrlStatus');
     try {
-      const res = await fetch('https://majestic-gingersnap-f640c5.netlify.app/.netlify/functions/portada-desde-url?url=' + encodeURIComponent(url));
-      const data = await res.json();
+      const imagenManual = await extraerPortadaDeLink(url);
+      const data = { imagen: imagenManual };
       if (data.imagen) {
         document.getElementById('manualUrlImg').src = data.imagen;
         document.getElementById('manualUrlPreview').style.display = 'block';
@@ -3862,6 +3875,28 @@
     }
   }
 
+  // Intenta sacar la portada de un link: primero el Worker de Cloudflare, después Netlify.
+  // Cada intento tiene tiempo límite para que el botón nunca quede "colgado".
+  async function fetchConTimeout(url, ms) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try { return await fetch(url, { signal: ctrl.signal }); }
+    finally { clearTimeout(t); }
+  }
+  async function extraerPortadaDeLink(link) {
+    const q = '?url=' + encodeURIComponent(link);
+    const fuentes = [PORTADA_WORKER_FN + q, PORTADA_URL_FN + q];
+    for (const f of fuentes) {
+      try {
+        const res = await fetchConTimeout(f, 10000);
+        if (!res.ok) { console.warn('[Portada link] ' + f.split('?')[0] + ' respondió ' + res.status); continue; }
+        const data = await res.json();
+        if (data.imagen) return data.imagen;
+      } catch(e) { console.warn('[Portada link] falló ' + f.split('?')[0] + ':', e.message); }
+    }
+    return null;
+  }
+
   async function fetchCover() {
     const nombre = document.getElementById('inputNombre').value.trim();
     if (!nombre) { document.getElementById('coverSearchMsg').textContent = 'Escribí el nombre primero'; return; }
@@ -3874,27 +3909,23 @@
     const esAnime = tipoVal === 'Anime';
     const esNovela = tipoVal === 'Novela';
 
-    // ── NUEVO: Si hay URL de lectura, extraer portada directamente ──
+    // ── Si hay URL de lectura, extraer portada directamente ──
     const linkInput = document.getElementById('inputLink')?.value?.trim();
-    if (linkInput && linkInput.startsWith('http')) {
+    if (linkInput && /^https?:\/\//i.test(linkInput)) {
+      msg.style.color = '#7a7a99';
       msg.textContent = '🔍 Extrayendo portada desde el link...';
-      try {
-        const res = await fetch(PORTADA_URL_FN + '?url=' + encodeURIComponent(linkInput));
-        if (res.ok) {
-          const data = await res.json();
-          if (data.imagen) {
-            document.getElementById('inputImg').value = data.imagen;
-            document.getElementById('imgPreview').src = data.imagen;
-            document.getElementById('imgPreviewBox').style.display = 'block';
-            document.getElementById('imgLabel').textContent = 'Portada extraída del link';
-            msg.textContent = '✅ Portada encontrada desde el link!';
-            return;
-          }
-        }
-      } catch(e) {
-        console.warn('[fetchCover] Error extrayendo desde URL:', e.message);
+      const imagenLink = await extraerPortadaDeLink(linkInput);
+      if (imagenLink) {
+        document.getElementById('inputImg').value = imagenLink;
+        document.getElementById('imgPreview').src = imagenLink;
+        document.getElementById('imgPreviewBox').style.display = 'block';
+        document.getElementById('imgLabel').textContent = 'Portada extraída del link';
+        msg.style.color = '#22c55e';
+        msg.textContent = '✅ Portada encontrada desde el link!';
+        return;
       }
-      msg.textContent = '⚠️ No se pudo extraer del link, buscando en APIs...';
+      msg.style.color = '#f59e0b';
+      msg.textContent = '⚠️ Ese sitio no dejó sacar la portada del link, buscando por nombre...';
     }
 
     // ── Para NOVELAS: buscar en AniList/Kitsu/Jikan filtrando SOLO formato Novela ──
