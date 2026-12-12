@@ -244,6 +244,12 @@
     transition: opacity 0.3s, transform 0.3s; align-items: center; justify-content: center; }
   #scrollTopBtn.visible { display: flex; }
   #scrollTopBtn:hover { transform: scale(1.1); }
+  #scrollTopBtn { z-index: 100000; -webkit-tap-highlight-color: transparent; padding: 0; line-height: 0; }
+  #scrollTopBtn svg { display: block; pointer-events: none; }
+  /* En celular hay una barra inferior fija (Inicio / + / Config): subimos el botón para que no quede tapado */
+  @media (max-width: 860px) {
+    #scrollTopBtn { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); right: 16px; }
+  }
 
   /* DARK MODE TOGGLE */
   .theme-wrapper { position: relative; }
@@ -756,12 +762,19 @@
 
   /* ADMIN PANEL */
   #adminPanel { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 999;
-    align-items: center; justify-content: center; backdrop-filter: blur(8px); }
+    align-items: center; justify-content: center; backdrop-filter: blur(8px); padding: 16px; box-sizing: border-box; }
   #adminPanel.open { display: flex; }
-  .admin-box { background: var(--card); border: 1px solid var(--accent); border-radius: 20px;
-    padding: 28px 24px; width: 100%; max-width: 400px; }
+  .admin-box { background: var(--card); border: 1px solid var(--accent); border-radius: 20px; position: relative;
+    padding: 28px 24px; width: 100%; max-width: 400px; box-sizing: border-box;
+    max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; }
   .admin-box h2 { font-family: 'Bebas Neue', sans-serif; font-size: 1.5rem; letter-spacing: 2px;
     color: var(--accent); margin-bottom: 20px; text-align: center; }
+  /* Botón ✕ que queda siempre visible arriba a la derecha aunque el panel tenga scroll */
+  .admin-x-row { position: sticky; top: 20px; height: 0; z-index: 5; text-align: right; }
+  .admin-x { transform: translateY(-20px); width: 34px; height: 34px; border-radius: 50%; padding: 0;
+    background: rgba(233,69,96,0.2); border: 1px solid var(--accent); color: var(--accent);
+    font-size: 1rem; line-height: 1; cursor: pointer; font-family: 'Inter', sans-serif; }
+  .admin-x:hover { background: var(--accent); color: #fff; }
   .admin-stat { display: flex; justify-content: space-between; align-items: center;
     padding: 12px 16px; background: var(--surface); border-radius: 10px; margin-bottom: 8px; }
   .admin-stat-label { color: var(--muted); font-size: 0.85rem; }
@@ -1251,7 +1264,7 @@
 
 
 <!-- SCROLL TOP BUTTON -->
-<button id="scrollTopBtn" onclick="window.scrollTo({top:0,behavior:'smooth'})">▲</button>
+<button id="scrollTopBtn" onclick="subirArriba()" aria-label="Subir arriba" title="Subir arriba"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg></button>
 
 <!-- COVER SELECTOR MODAL -->
 <div id="coverSelectorOverlay">
@@ -1271,6 +1284,7 @@
 <!-- ADMIN PANEL -->
 <div id="adminPanel">
   <div class="admin-box">
+    <div class="admin-x-row"><button type="button" class="admin-x" onclick="closeAdmin()" aria-label="Cerrar" title="Cerrar">✕</button></div>
     <h2>🔐 Panel Admin</h2>
     <div class="admin-stat">
       <span class="admin-stat-label">🟢 Online ahora</span>
@@ -4467,12 +4481,26 @@
 
 
   // SCROLL TOP BUTTON
-  window.addEventListener('scroll', () => {
+  // Detecta el scroll de la ventana y también el de contenedores grandes (por si en celular scrollea otro elemento)
+  let _scrollEl = null;
+  function _scrollActual() {
+    return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+  }
+  document.addEventListener('scroll', (e) => {
     const btn = document.getElementById('scrollTopBtn');
-    const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
-    if (y > 300) btn.classList.add('visible');
-    else btn.classList.remove('visible');
-  }, { passive: true });
+    if (!btn) return;
+    let y = _scrollActual();
+    const t = e.target;
+    if (t && t.nodeType === 1 && t !== document.documentElement && t !== document.body
+        && t.clientHeight > window.innerHeight * 0.5 && t.scrollTop > y) {
+      y = t.scrollTop; _scrollEl = t;
+    } else if (y > 0) { _scrollEl = null; }
+    btn.classList.toggle('visible', y > 300);
+  }, { passive: true, capture: true });
+  function subirArriba() {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (_scrollEl && _scrollEl.scrollTo) _scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 
   // THEME SYSTEM
   function applyTheme(mode) {
@@ -4596,6 +4624,12 @@
     document.getElementById('adminPanel').classList.remove('open');
     if (adminListener) { db.ref('presence').off('value', adminListener); adminListener = null; }
   }
+  document.getElementById('adminPanel').addEventListener('click', (e) => {
+    if (e.target.id === 'adminPanel') closeAdmin();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.getElementById('adminPanel').classList.contains('open')) closeAdmin();
+  });
   // ============================================================
   // ADMIN — cambiar logo de la web
   // ============================================================
