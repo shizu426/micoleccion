@@ -1168,6 +1168,10 @@
       <input type="number" id="inputCap" placeholder="Ej: 140" min="0">
     </div>
     <div class="form-group">
+      <label>📅 Día que sale el capítulo (opcional)</label>
+      <select id="inputDia"><option value="">— Ninguno —</option><option value="1">Lunes</option><option value="2">Martes</option><option value="3">Miércoles</option><option value="4">Jueves</option><option value="5">Viernes</option><option value="6">Sábado</option><option value="0">Domingo</option></select>
+    </div>
+    <div class="form-group">
       <label>📸 Portada</label>
       <div id="imgPreviewBox" style="margin-bottom:10px;display:none;">
         <img id="imgPreview" src="" style="width:100%;max-height:180px;object-fit:cover;border-radius:10px;border:1px solid #2a2a38;">
@@ -1352,6 +1356,7 @@
     <button class="biblioteca-settings-logout" onclick="logout()" style="display:none;">🚪 Cerrar sesión</button>
     <button id="btnAdminSettings" onclick="openAdmin()" style="display:none;width:100%;margin:0 0 10px;padding:10px;background:rgba(233,69,96,0.12);border:1px solid rgba(233,69,96,0.4);color:#e94560;border-radius:10px;font-weight:600;font-size:0.85rem;cursor:pointer;font-family:Inter,sans-serif;">🔐 Panel Admin</button>
     <button onclick="closeSettings && closeSettings(); abrirResumen()" style="width:100%;margin:0 0 10px;padding:10px;background:rgba(124,58,237,0.12);border:1px solid rgba(124,58,237,0.4);color:#c4b5fd;border-radius:10px;cursor:pointer;font-family:Inter,sans-serif;font-weight:600;font-size:0.85rem;">🎁 Mi resumen del año</button>
+    <button onclick="closeSettings(); abrirPapelera()" style="width:100%;margin:0 0 10px;padding:10px;background:rgba(124,58,237,0.12);border:1px solid rgba(124,58,237,0.4);color:#c4b5fd;border-radius:10px;cursor:pointer;font-family:Inter,sans-serif;font-weight:600;font-size:0.85rem;">🗑️ Papelera (recuperar obras borradas)</button>
     <button onclick="abrirCorregirTipos()" style="width:100%;margin:0 0 10px;padding:10px;background:rgba(124,58,237,0.12);border:1px solid rgba(124,58,237,0.4);color:#a78bfa;border-radius:10px;cursor:pointer;font-family:Inter,sans-serif;font-weight:600;font-size:0.85rem;">🔧 Pasar Manhwa/Manhua que están en Manga</button>
     <div class="settings-tabs">
       <button class="settings-tab active" id="stab-orden" onclick="switchSettingsTab('orden')">📑 Orden</button>
@@ -1843,6 +1848,7 @@
       });
       try { localStorage.setItem(cacheKey, JSON.stringify(items)); } catch(e) {}
       renderList();
+      if (!items.length) mostrarBienvenida();
     } catch(e) {
       if (!huboCache) items = [];
       renderList();
@@ -2920,8 +2926,12 @@
   }
 
   async function deleteFromFirestore(id) {
-    await db.ref('users/' + currentUser.uid + '/mangas/' + id).remove();
+    const it = items.find(i => i.id === id);
+    const base = 'users/' + currentUser.uid;
+    if (it) { const { id: _x, ...datos } = it; try { await db.ref(base + '/papelera/' + id).set({ ...datos, deletedAt: Date.now() }); } catch(e) {} }
+    await db.ref(base + '/mangas/' + id).remove();
     await loadItems();
+    if (it) mostrarDeshacer(it.nombre, id);
   }
 
   async function deleteAllAnimes() {
@@ -3411,6 +3421,7 @@
     document.getElementById('inputCap').placeholder = 'Ej: 24';
     document.getElementById('inputCap').closest('.form-group').querySelector('label').textContent = 'Episodio actual';
     document.getElementById('inputLink').value = '';
+    document.getElementById('inputDia').value = '';
     document.getElementById('inputNotas').value = '';
     document.getElementById('inputLink').placeholder = 'Ej: https://www.crunchyroll.com/...';
     document.getElementById('inputLink').closest('.form-group').querySelector('label').textContent = '🔗 Link donde lo estás viendo (opcional)';
@@ -3440,6 +3451,7 @@
     document.getElementById('inputCap').placeholder = 'Ej: 320';
     document.getElementById('inputCap').closest('.form-group').querySelector('label').textContent = 'Capítulo actual';
     document.getElementById('inputLink').value = '';
+    document.getElementById('inputDia').value = '';
     document.getElementById('inputNotas').value = '';
     document.getElementById('inputLink').placeholder = 'Ej: https://novelarrow.com/novel/...';
     document.getElementById('inputLink').closest('.form-group').querySelector('label').textContent = '🔗 Link donde la estás leyendo (opcional)';
@@ -3470,6 +3482,7 @@
     document.getElementById('inputCap').placeholder = 'Ej: 140';
     document.getElementById('inputCap').closest('.form-group').querySelector('label').textContent = 'Capítulo actual';
     document.getElementById('inputLink').value = '';
+    document.getElementById('inputDia').value = '';
     document.getElementById('inputNotas').value = '';
     document.getElementById('inputLink').placeholder = 'Ej: https://manhuaus.com/manga/...';
     document.getElementById('inputLink').closest('.form-group').querySelector('label').textContent = '🔗 Link donde lo estás leyendo (opcional)';
@@ -3499,6 +3512,7 @@
     document.getElementById('inputTipo').value = item.tipo;
     document.getElementById('inputCap').value = item.cap;
     document.getElementById('inputLink').value = item.link || '';
+    document.getElementById('inputDia').value = item.dia == null ? '' : String(item.dia);
     document.getElementById('inputNotas').value = item.notas || '';
     const imgVal = item.img || '';
     document.getElementById('inputImg').value = imgVal;
@@ -3576,6 +3590,7 @@
       if (!prev || prev.cap !== item.cap) item.lastReadAt = Date.now();
       else if (prev.lastReadAt) item.lastReadAt = prev.lastReadAt;
     }
+    item.dia = document.getElementById('inputDia').value;
     try {
       await saveToFirestore(item);
       closeModal();
@@ -4550,21 +4565,27 @@
   function renderSeguirLeyendo() {
     const box = document.getElementById('seguirLeyendoBox');
     if (!box) return;
-    const lista = modoCompartido ? [] : items.filter(i => i.status === 'emision')
+    if (modoCompartido) { box.innerHTML = ''; return; }
+    const card = i => {
+      const lbl = i.tipo === 'Anime' ? 'Ep.' : 'Cap.';
+      const n = (parseInt(i.cap) || 0) + 1;
+      const nxt = linkSiguiente(i);
+      return `<div class="sl-card">
+        ${i.img ? `<img src="${_esc(i.img)}" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">` : '<img alt="">'}
+        <div class="sl-t">${_esc(i.nombre)}</div><div class="sl-c">Vas en ${lbl} ${_esc(i.cap)}</div>
+        ${nxt ? `<a class="sl-go" href="${_esc(nxt)}" target="_blank" rel="noopener">▶ ${lbl} ${n}</a>` : ''}
+        <button class="sl-ok" onclick="avanzarCapitulo('${_esc(i.id)}')">✓ Ya leí el ${n}</button></div>`;
+    };
+    const hoy = String(new Date().getDay());
+    const salen = items.filter(i => i.status === 'emision' && i.dia != null && String(i.dia) === hoy);
+    const lista = items.filter(i => i.status === 'emision')
       .sort((a, b) => (b.lastReadAt || b.createdAt || 0) - (a.lastReadAt || a.createdAt || 0)).slice(0, 10);
-    if (!lista.length) { box.innerHTML = ''; return; }
-    box.innerHTML = `<div class="sl-head"><span>▶ Seguir leyendo</span>
+    let html = '';
+    if (salen.length) html += `<div class="sl-head"><span>📅 Hoy salen (${salen.length})</span></div><div class="sl-row">${salen.map(card).join('')}</div>`;
+    if (lista.length) html += `<div class="sl-head"><span>▶ Seguir leyendo</span>
       <button class="sl-resumen-btn" onclick="abrirResumen()">🎁 Mi resumen ${new Date().getFullYear()}</button></div>
-      <div class="sl-row">` + lista.map(i => {
-        const lbl = i.tipo === 'Anime' ? 'Ep.' : 'Cap.';
-        const n = (parseInt(i.cap) || 0) + 1;
-        const nxt = linkSiguiente(i);
-        return `<div class="sl-card">
-          ${i.img ? `<img src="${_esc(i.img)}" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">` : '<img alt="">'}
-          <div class="sl-t">${_esc(i.nombre)}</div><div class="sl-c">Vas en ${lbl} ${_esc(i.cap)}</div>
-          ${nxt ? `<a class="sl-go" href="${_esc(nxt)}" target="_blank" rel="noopener">▶ ${lbl} ${n}</a>` : ''}
-          <button class="sl-ok" onclick="avanzarCapitulo('${_esc(i.id)}')">✓ Ya leí el ${n}</button></div>`;
-      }).join('') + '</div>';
+      <div class="sl-row">${lista.map(card).join('')}</div>`;
+    box.innerHTML = html;
   }
 
   async function avanzarCapitulo(id) {
@@ -4633,6 +4654,77 @@
     ov.append(c, fila);
     ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
     document.body.appendChild(ov);
+  }
+
+  // ============================================================
+  // PAPELERA, DESHACER Y BIENVENIDA
+  // ============================================================
+  function mostrarDeshacer(nombre, id) {
+    document.getElementById('toastDeshacer')?.remove();
+    const t = document.createElement('div');
+    t.id = 'toastDeshacer';
+    t.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(90px + env(safe-area-inset-bottom,0px));z-index:100004;background:#1f1f2b;border:1px solid var(--accent);color:#fff;padding:12px 16px;border-radius:12px;display:flex;gap:14px;align-items:center;font-family:Inter,sans-serif;font-size:0.85rem;box-shadow:0 8px 24px rgba(0,0,0,0.5);max-width:92vw;';
+    t.innerHTML = `<span>🗑️ «${_esc(String(nombre).slice(0, 30))}» borrada</span><button style="background:var(--accent);color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">Deshacer</button>`;
+    t.querySelector('button').onclick = () => { t.remove(); restaurarDePapelera(id); };
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 8000);
+  }
+
+  async function restaurarDePapelera(id) {
+    if (!currentUser) return;
+    const base = 'users/' + currentUser.uid;
+    try {
+      const v = (await db.ref(base + '/papelera/' + id).once('value')).val();
+      if (!v) return;
+      const { deletedAt, ...datos } = v;
+      await db.ref(base + '/mangas/' + id).set(datos);
+      await db.ref(base + '/papelera/' + id).remove();
+      document.getElementById('papeleraOv')?.remove();
+      await loadItems();
+    } catch(e) { alert('No se pudo restaurar. Probá de nuevo.'); }
+  }
+
+  async function abrirPapelera() {
+    if (!currentUser) return;
+    const ref = db.ref('users/' + currentUser.uid + '/papelera');
+    let data = {};
+    try { data = (await ref.once('value')).val() || {}; } catch(e) {}
+    const lim = Date.now() - 30 * 864e5;
+    Object.keys(data).forEach(k => { if ((data[k].deletedAt || 0) < lim) { ref.child(k).remove().catch(() => {}); delete data[k]; } });
+    const filas = Object.entries(data).sort((a, b) => (b[1].deletedAt || 0) - (a[1].deletedAt || 0));
+    const ov = document.createElement('div');
+    ov.id = 'papeleraOv';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,0.9);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+    ov.innerHTML = `<div style="background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px;width:100%;max-width:420px;max-height:80vh;overflow-y:auto;color:var(--text);font-family:Inter,sans-serif;">
+      <h3 style="margin:0 0 4px;">🗑️ Papelera</h3><p style="margin:0 0 14px;font-size:0.8rem;color:var(--muted);">Las obras borradas se guardan 30 días.</p>
+      ${filas.length ? filas.map(([id, v]) => `<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);">
+        <div style="flex:1;min-width:0;"><div style="font-size:0.88rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(v.nombre)}</div>
+        <div style="font-size:0.72rem;color:var(--muted);">${_esc(v.tipo || '')} · borrada hace ${Math.max(0, Math.floor((Date.now() - (v.deletedAt || 0)) / 864e5))} d</div></div>
+        <button onclick="restaurarDePapelera('${_esc(id)}')" style="background:var(--accent);color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:600;cursor:pointer;">Restaurar</button></div>`).join('') : '<p style="font-size:0.9rem;color:var(--muted);">La papelera está vacía.</p>'}
+      <button onclick="document.getElementById('papeleraOv').remove()" style="margin-top:14px;width:100%;padding:10px;border-radius:10px;border:1px solid var(--border);background:transparent;color:var(--text);cursor:pointer;">Cerrar</button></div>`;
+    ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
+    document.body.appendChild(ov);
+  }
+
+  function mostrarBienvenida() {
+    if (modoCompartido || localStorage.getItem('mc_bienvenida_v1') || document.getElementById('bienvenidaOv')) return;
+    const ov = document.createElement('div');
+    ov.id = 'bienvenidaOv';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,0.9);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+    const cerrar = () => { try { localStorage.setItem('mc_bienvenida_v1', '1'); } catch(e) {} ov.remove(); };
+    ov.innerHTML = `<div style="background:var(--card);border:1px solid var(--accent);border-radius:18px;padding:26px 22px;width:100%;max-width:400px;color:var(--text);font-family:Inter,sans-serif;text-align:center;">
+      <div style="font-size:2.4rem;">📚</div>
+      <h2 style="font-family:'Bebas Neue',sans-serif;letter-spacing:2px;font-size:1.7rem;margin:6px 0 14px;">¡Bienvenido/a a MiColección!</h2>
+      <div style="text-align:left;font-size:0.9rem;line-height:1.5;display:flex;flex-direction:column;gap:10px;">
+        <div><b>1️⃣ Agregá tu primera obra</b><br><span style="color:var(--muted);">Escribí el nombre y buscá la portada automática.</span></div>
+        <div><b>2️⃣ Marcá en qué capítulo vas</b><br><span style="color:var(--muted);">Con el link de lectura y el botón ✓ seguís siempre donde quedaste.</span></div>
+        <div><b>3️⃣ Elegí el día que sale</b><br><span style="color:var(--muted);">Ese día aparece en “Hoy salen” arriba de tu lista.</span></div>
+      </div>
+      <button id="bvAdd" style="margin-top:20px;width:100%;padding:13px;border:none;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-weight:700;font-size:0.95rem;cursor:pointer;">➕ Agregar mi primera obra</button>
+      <button id="bvNo" style="margin-top:8px;width:100%;padding:10px;border:none;background:transparent;color:var(--muted);cursor:pointer;">Ahora no</button></div>`;
+    document.body.appendChild(ov);
+    ov.querySelector('#bvAdd').onclick = () => { cerrar(); openModal(); };
+    ov.querySelector('#bvNo').onclick = cerrar;
   }
 
   // THEME SYSTEM
